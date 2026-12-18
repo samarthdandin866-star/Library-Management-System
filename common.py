@@ -102,7 +102,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status);self.send_header('Content-Type',ctype);self.send_header('Content-Length',str(len(content)))
         self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
-        self.send_header('Referrer-Policy','no-referrer')
+        # Preserve the real Origin on same-origin browser form POSTs.
+        # no-referrer makes navigation-mode POSTs send Origin: null.
+        self.send_header('Referrer-Policy','same-origin')
         if session:self.send_header('Set-Cookie','portfolio_session='+session+'; Path=/; SameSite=Strict; HttpOnly; Max-Age=86400')
         for k,v in (headers or {}).items(): self.send_header(k,v)
         self.end_headers();self.wfile.write(content)
@@ -111,8 +113,11 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch(self,method):
         try:
             origin=self.headers.get('Origin');host=self.headers.get('Host','')
-            if method=='POST' and origin and origin not in ('http://'+host,'https://'+host):
-                self.respond('Cross-origin form rejected.',403,'text/plain; charset=utf-8');return
+            fetch_site=self.headers.get('Sec-Fetch-Site')
+            # Keep origin checks: do not accept null or another origin. Reject
+            # browser requests originating on another site or localhost port.
+            if method=='POST' and ((origin and origin not in ('http://'+host,'https://'+host)) or fetch_site in ('cross-site','same-site')):
+                self.respond('Cross-origin form rejected. Reload the application and try again.',403,'text/plain; charset=utf-8');return
             path=urlparse(self.path).path
             if method=='GET' and path in ('/static/style.css','/static/app.js'):
                 file=self.server.root/path[1:]
