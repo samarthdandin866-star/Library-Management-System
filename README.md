@@ -37,7 +37,7 @@ Availability = total copies minus loans where returned is NULL. Issue uses BEGIN
 6. Show search and dashboard statistics.
 
 ## Tests
-`python -m unittest test_app -v` runs five live HTTP integration tests covering navigation, CRUD, inventory, returns and input validation.
+`python -m unittest test_app -v` runs six live HTTP integration tests covering navigation, CRUD, inventory, returns and input validation.
 
 ## Limitations
 Local staff-workspace prototype without user authentication. It does not handle fines, reservation queues, barcode scanning or multiple library branches. It must not be exposed publicly without further security features.
