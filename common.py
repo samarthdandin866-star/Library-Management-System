@@ -48,7 +48,7 @@ def database(path):
 
 def page(brand,subtitle,nav,active,title,description,body,message='',error='',extra=''):
     links=''.join(f'<a class="nav-link {"active" if path==active else ""}" href="{e(path)}">{e(label)}</a>' for path,label in nav)
-    flash=f'<div class="message {"error" if error else "success"}" role="status">{e(error or message)}</div>' if error or message else ''
+    flash=f'<div class="message {"error" if error else "success"}" role="{"alert" if error else "status"}">{e(error or message)}</div>' if error or message else ''
     return f'''<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(title)} | {e(brand)}</title><link rel="stylesheet" href="/static/style.css"><script src="/static/app.js" defer></script></head>
 <body><header class="top"><div class="top-inner"><a class="brand" href="/"><span class="brand-logo">{e(brand[:1])}</span><span>{e(brand)}<small>{e(subtitle)}</small></span></a><nav aria-label="Main navigation">{links}</nav>{extra}</div></header><main class="container"><div class="page-head"><h1>{e(title)}</h1><p>{e(description)}</p></div>{flash}{body}</main><footer><div class="container footer-inner">{e(brand)} <span>Academic project · Local workspace</span></div></footer></body></html>'''
 
@@ -66,14 +66,14 @@ def card(title,body,description=''):
     return f'<section class="card"><div class="card-head"><h2>{e(title)}</h2>{f"<p>{e(description)}</p>" if description else ""}</div>{body}</section>'
 def table(headers,rows,empty='No records yet.'):
     if not rows: return f'<p class="empty">{e(empty)}</p>'
-    return '<div class="table-wrap"><table><thead><tr>'+''.join(f'<th>{e(x)}</th>' for x in headers)+'</tr></thead><tbody>'+''.join('<tr>'+''.join(f'<td>{cell}</td>' for cell in row)+'</tr>' for row in rows)+'</tbody></table></div>'
+    return '<div class="table-wrap"><table><thead><tr>'+''.join(f'<th scope="col">{e(x)}</th>' for x in headers)+'</tr></thead><tbody>'+''.join('<tr>'+''.join(f'<td>{cell}</td>' for cell in row)+'</tr>' for row in rows)+'</tbody></table></div>'
 def stat(label,value,hint=''):
     return f'<div class="card stat"><div class="stat-label">{e(label)}</div><strong>{e(value)}</strong><small>{e(hint)}</small></div>'
 def badge(text_,kind='neutral'):return f'<span class="badge {e(kind)}">{e(text_)}</span>'
 def msg_url(path,message='',error=''):
     q={k:v for k,v in [('message',message),('error',error)] if v}
     return path+('?' + urlencode(q) if q else '')
-def query(form):return {k:v[-1] for k,v in parse_qs(form,keep_blank_values=True).items()}
+def query(form):return {k:v[-1] for k,v in parse_qs(form,keep_blank_values=True,max_num_fields=100).items()}
 
 class Request:
     def __init__(self,handler,method):
@@ -81,7 +81,11 @@ class Request:
         self.path=self.parsed.path;self.query=query(self.parsed.query);self.data={}
         self.db_path=handler.server.db_path
         try:
-            cookies=SimpleCookie(handler.headers.get('Cookie',''));token=cookies['portfolio_session'].value if 'portfolio_session' in cookies else ''
+            cookies=SimpleCookie(handler.headers.get('Cookie',''))
+            # Each localhost app has its own cookie; cookie scope ignores ports.
+            # Adopt a valid legacy token so the existing store cart is retained.
+            existing=cookies.get(handler.server.session_cookie) or cookies.get('portfolio_session')
+            token=existing.value if existing else ''
         except Exception: token=''
         self.session=token if re.fullmatch(r'[a-zA-Z0-9_-]{20,60}',token) else secrets.token_urlsafe(24)
         if method=='POST':
@@ -89,7 +93,8 @@ class Request:
             try: n=int(handler.headers.get('Content-Length','0'))
             except ValueError: raise ValidationError('Invalid request length.')
             if not 0<=n<=65536:raise ValidationError('Form was too large.')
-            self.data=query(handler.rfile.read(n).decode('utf-8'))
+            try:self.data=query(handler.rfile.read(n).decode('utf-8'))
+            except (UnicodeDecodeError,ValueError):raise ValidationError('Invalid form encoding or too many fields.')
     def respond(self,content,status=200,ctype='text/html; charset=utf-8',headers=None):
         self.handler.respond(content,status,ctype,headers,self.session)
     def redirect(self,path,message='',error=''):
@@ -105,9 +110,12 @@ class Handler(BaseHTTPRequestHandler):
         # Preserve the real Origin on same-origin browser form POSTs.
         # no-referrer makes navigation-mode POSTs send Origin: null.
         self.send_header('Referrer-Policy','same-origin')
-        if session:self.send_header('Set-Cookie','portfolio_session='+session+'; Path=/; SameSite=Strict; HttpOnly; Max-Age=86400')
+        if session:self.send_header('Set-Cookie',self.server.session_cookie+'='+session+'; Path=/; SameSite=Strict; HttpOnly; Max-Age=86400')
         for k,v in (headers or {}).items(): self.send_header(k,v)
         self.end_headers();self.wfile.write(content)
+    def show_error(self,title,description,status):
+        content=page('Local workspace','Application message',[],None,title,description,'<div class="card"><p>Return to the application and try again. If the page was open before an update, refresh it first.</p><a class="btn" href="/">Back to the application</a></div>')
+        self.respond(content,status)
     def do_GET(self):self.dispatch('GET')
     def do_POST(self):self.dispatch('POST')
     def dispatch(self,method):
@@ -117,25 +125,26 @@ class Handler(BaseHTTPRequestHandler):
             # Keep origin checks: do not accept null or another origin. Reject
             # browser requests originating on another site or localhost port.
             if method=='POST' and ((origin and origin not in ('http://'+host,'https://'+host)) or fetch_site in ('cross-site','same-site')):
-                self.respond('Cross-origin form rejected. Reload the application and try again.',403,'text/plain; charset=utf-8');return
+                self.show_error('Form submission blocked','This request did not originate from the current application. Reopen the local application and refresh before retrying.',403);return
             path=urlparse(self.path).path
             if method=='GET' and path in ('/static/style.css','/static/app.js'):
                 file=self.server.root/path[1:]
-                self.respond(file.read_bytes(),ctype=(mimetypes.guess_type(file.name)[0] or 'text/plain')+'; charset=utf-8');return
+                self.respond(file.read_bytes(),ctype=('text/css' if file.suffix=='.css' else 'application/javascript')+'; charset=utf-8');return
             if method=='GET' and path=='/health':
                 self.respond('{"status":"ok"}',ctype='application/json');return
             req=Request(self,method);self.server.route(req)
         except ValidationError as err:
-            self.respond(f'<h1>Invalid request</h1><p>{e(err)}</p><p><a href="/">Return to application</a></p>',400)
+            self.show_error('Invalid request',str(err),400)
+        except ValueError:self.show_error('Invalid request','The request could not be read.',400)
         except (BrokenPipeError,ConnectionResetError): pass
         except Exception as err:
             self.log_error('Request failed: %s',type(err).__name__)
-            self.respond('<h1>Something went wrong</h1><p>Please return to the application and try again.</p><a href="/">Home</a>',500)
+            self.show_error('Something went wrong','The application could not complete that operation.',500)
 
 def create_server(root,route,initialize,port,db_path):
     root=Path(root);db_path=Path(db_path);db_path.parent.mkdir(parents=True,exist_ok=True)
     initialize(db_path)
-    s=ThreadingHTTPServer(('127.0.0.1',port),Handler);s.root=root;s.route=route;s.db_path=db_path;return s
+    s=ThreadingHTTPServer(('127.0.0.1',port),Handler);s.root=root;s.route=route;s.db_path=db_path;s.session_cookie='portfolio_session_'+str(s.server_port);return s
 
 def run(root,route,initialize,port,db_name,title):
     parser=argparse.ArgumentParser(description=title)
