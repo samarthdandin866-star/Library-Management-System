@@ -54,4 +54,19 @@ class LibraryTests(HttpTest):
         self.assertIn('Copies must be',self.post('/books/add',{'title':'Bad','author':'Test','isbn':'BAD','copies':0}))
         self.assertIn('valid email',self.post('/members/add',{'name':'Test','email':'bad'}))
         self.assertIn('past',self.post('/loans/issue',{'book_id':2,'member_id':1,'due':'2020-01-01'}))
+    def test_browser_origin_policy(self):
+        # Browsers send their origin for normal same-origin navigation form POSTs
+        # with Referrer-Policy: same-origin; the old no-referrer header sent null.
+        with self.client.open(self.url+'/loans') as response:
+            self.assertEqual(response.headers.get('Referrer-Policy'),'same-origin')
+        body=urlencode({'id':1}).encode()
+        for origin,site in [('null','same-origin'),('https://example.invalid','cross-site'),(self.url,'same-site')]:
+            request=urllib.request.Request(self.url+'/loans/return',data=body,headers={'Content-Type':'application/x-www-form-urlencoded','Origin':origin,'Sec-Fetch-Site':site})
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self.client.open(request)
+            self.assertEqual(error.exception.code,403)
+        request=urllib.request.Request(self.url+'/loans/return',data=body,headers={'Content-Type':'application/x-www-form-urlencoded','Origin':self.url,'Sec-Fetch-Site':'same-origin'})
+        with self.client.open(request) as response:
+            self.assertEqual(response.status,200)
+            self.assertIn('Return recorded.',response.read().decode())
 if __name__=='__main__':unittest.main()
